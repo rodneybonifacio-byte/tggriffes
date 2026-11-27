@@ -28,6 +28,7 @@ interface ShopifyVariant {
   sku: string | null;
   inventory_item_id?: string;
   inventory_quantity?: number;
+  [key: string]: any;
 }
 
 serve(async (req) => {
@@ -227,6 +228,10 @@ serve(async (req) => {
           title: hasColors && v.color ? `${v.size} / ${v.color}` : v.size,
           inventory_management: 'shopify',
           inventory_quantity: v.stock_qty,
+          grams: 250,
+          weight: 0.25,
+          weight_unit: 'kg',
+          requires_shipping: true,
         }));
       }
 
@@ -1262,7 +1267,7 @@ serve(async (req) => {
         const list = (mappings || []) as any[];
         for (const m of list) {
           try {
-            const grams = Number(m.product_variants?.products?.weight_grams) || 500;
+            const grams = Number(m.product_variants?.products?.weight_grams) || 250;
             await shopifyRequest(`/variants/${m.shopify_variant_id}.json`, 'PUT', {
               variant: {
                 id: m.shopify_variant_id,
@@ -1291,6 +1296,70 @@ serve(async (req) => {
           nextOffset: offset + list.length,
           errors,
         };
+
+      } else if (action === 'audit_shipping' || action === 'disable_free_shipping') {
+        syncLog.sync_type = action;
+        const gql = async (query: string, variables: any = {}) => {
+          const r = await fetch(`${shopifyApiUrl}/graphql.json`, { method: 'POST',
+            headers: { 'X-Shopify-Access-Token': SHOPIFY_ACCESS_TOKEN!, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query, variables }) });
+          return await r.json();
+        };
+        const profiles = await gql(`{ deliveryProfiles(first: 10) { nodes { id name profileLocationGroups { locationGroupZones(first: 50) { nodes { zone { name } methodDefinitions(first: 50) { nodes { id name active rateProvider { ... on DeliveryRateDefinition { price { amount } } ... on DeliveryParticipant { id } } methodConditions { field operator conditionCriteria { ... on MoneyV2 { amount } ... on Weight { value unit } } } } } } } } } } }`);
+        const priceRules = await shopifyRequest('/price_rules.json?limit=250');
+        const freeRules = (priceRules.price_rules || []).filter((r: any) => r.target_type === 'shipping_line' && r.value === '-100.0');
+        const methods: any[] = [];
+        for (const pr of profiles?.data?.deliveryProfiles?.nodes || [])
+          for (const g of pr.profileLocationGroups || [])
+            for (const z of g.locationGroupZones?.nodes || [])
+              for (const md of z.methodDefinitions?.nodes || [])
+                methods.push({ profile: pr.name, zone: z.zone?.name, id: md.id, name: md.name, active: md.active,
+                  price: md.rateProvider?.price?.amount ?? 'calculada', conditions: md.methodConditions });
+        const freeMethods = methods.filter((m) => m.active && m.price !== 'calculada' && Number(m.price) === 0);
+        const disabled: any[] = [];
+        if (action === 'disable_free_shipping') {
+          for (const pr of profiles?.data?.deliveryProfiles?.nodes || []) {
+            const ids = freeMethods.filter((m) => m.profile === pr.name).map((m) => m.id);
+            if (!ids.length) continue;
+            const res = await gql(`mutation($id: ID!, $p: DeliveryProfileInput!) { deliveryProfileUpdate(id: $id, profile: $p) { userErrors { field message } } }`,
+              { id: pr.id, p: { methodDefinitionsToDelete: ids } });
+            disabled.push({ profile: pr.name, ids, res });
+          }
+          for (const r of freeRules) {
+            await shopifyRequest(`/price_rules/${r.id}.json`, 'PUT', { price_rule: { id: r.id, ends_at: new Date().toISOString() } });
+            disabled.push({ price_rule: r.title });
+          }
+        }
+        result = { methods, freeMethods, freeRules: freeRules.map((r: any) => ({ id: r.id, title: r.title, prerequisite: r.prerequisite_subtotal_range, ends_at: r.ends_at })), disabled, gqlErrors: profiles?.errors };
+
+      } else if (action === 'set_all_weights') {
+        syncLog.sync_type = 'set_all_weights';
+        const grams = Number(body.grams) || 250;
+        const status = body.status || 'any';
+        let nextUrl: string | null = body.nextUrl || `${shopifyApiUrl}/products.json?limit=50&status=${status}&fields=id,variants`;
+        const started = Date.now();
+        let updated = 0; let checked = 0; const errs: any[] = [];
+        while (nextUrl && Date.now() - started < 40000) {
+          const resp = await fetch(nextUrl, { headers: { 'X-Shopify-Access-Token': SHOPIFY_ACCESS_TOKEN!, 'Content-Type': 'application/json' } });
+          if (!resp.ok) { errs.push({ status: resp.status, body: await resp.text() }); break; }
+          const json = await resp.json();
+          let cut = false;
+          for (const pr of json.products || []) for (const v of pr.variants || []) {
+            if (Date.now() - started > 40000) { cut = true; break; }
+            checked++;
+            if (Number(v.grams) === grams) continue;
+            try {
+              await shopifyRequest(`/variants/${v.id}.json`, 'PUT', { variant: { id: v.id, grams, weight: grams / 1000, weight_unit: 'kg' } });
+              updated++; await delay(500);
+            } catch (e: any) { errs.push({ v: v.id, error: e.message }); }
+          }
+          if (cut) break;
+          const link = resp.headers.get('link') || '';
+          const mm = link.match(/<([^>]+)>;\s*rel="next"/);
+          nextUrl = mm ? mm[1] : null;
+        }
+        syncLog.products_synced = updated;
+        result = { updated, checked, nextUrl, done: !nextUrl, errors: errs.slice(0, 20) };
 
       } else if (action === 'audit_weights') {
         syncLog.sync_type = 'audit_weights';
