@@ -705,6 +705,73 @@ serve(async (req) => {
           handle: syncResult.shopifyHandle 
         };
 
+      } else if (action === 'audit_inventory_locations') {
+        result = await shopifyRequest('/graphql.json', 'POST', {
+          query: `{ locations(first: 50) { nodes { id name isActive fulfillsOnlineOrders shipsInventory fulfillmentService { serviceName } } } deliveryProfiles(first: 10) { nodes { id name profileLocationGroups { locationGroup { id locations(first: 50) { nodes { id name } } } locationGroupZones(first: 20) { nodes { zone { name } methodDefinitions(first: 20) { nodes { name active } } } } } } } }`,
+        });
+      } else if (action === 'link_inventory_shipping_location') {
+        if (body.confirm !== true || !body.profileId || !body.groupId || !body.locationId) {
+          throw new Error('Explicit confirmation and profile, group and location IDs required');
+        }
+        const snapshot = await shopifyRequest('/graphql.json', 'POST', {
+          query: `query($id: ID!) { location(id: $id) { id isActive fulfillsOnlineOrders shipsInventory } }`,
+          variables: { id: body.locationId },
+        });
+        const location = snapshot.data?.location;
+        if (!location?.isActive || !location?.fulfillsOnlineOrders || !location?.shipsInventory) {
+          throw new Error('The selected location must already ship online orders');
+        }
+        const update = await shopifyRequest('/graphql.json', 'POST', {
+          query: `mutation($id: ID!, $profile: DeliveryProfileInput!) { deliveryProfileUpdate(id: $id, profile: $profile) { profile { id name } userErrors { field message } } }`,
+          variables: { id: body.profileId, profile: { locationGroupsToUpdate: [{ id: body.groupId, locationsToAdd: [body.locationId] }] } },
+        });
+        if (update.errors?.length || update.data?.deliveryProfileUpdate?.userErrors?.length) {
+          throw new Error(JSON.stringify(update.errors || update.data.deliveryProfileUpdate.userErrors));
+        }
+        result = update.data?.deliveryProfileUpdate;
+      } else if (action === 'sync_inventory_batch') {
+        const offset = Math.max(0, Math.trunc(Number(body.offset) || 0));
+        const limit = Math.min(20, Math.max(1, Math.trunc(Number(body.limit) || 20)));
+        const { data: variants, error, count } = await supabase
+          .from('product_variants')
+          .select('id, stock_qty, products!inner(active), mapping:shopify_variant_mappings!inner(shopify_inventory_item_id)', { count: 'exact' })
+          .eq('products.active', true)
+          .not('mapping.shopify_inventory_item_id', 'is', null)
+          .order('id')
+          .range(offset, offset + limit - 1);
+        if (error) throw error;
+        const rows = variants || [];
+        const locationId = await getLocationId();
+        const itemId = (v: any): string => String(v.mapping?.[0]?.shopify_inventory_item_id || v.mapping?.shopify_inventory_item_id || '');
+        const ids = rows.map(itemId).filter(Boolean);
+        const before = await getInventoryLevels(ids, [locationId]);
+        const available = new Map(before.map((v: any) => [String(v.inventory_item_id), v.available]));
+        const errors: any[] = [];
+        let processed = 0;
+        const started = Date.now();
+        for (const variant of rows) {
+          if (Date.now() - started > 35000) break;
+          const id = itemId(variant);
+          try {
+            if (available.get(id) !== variant.stock_qty) {
+              await shopifyRequest('/inventory_levels/set.json', 'POST', {
+                location_id: Number(locationId), inventory_item_id: Number(id), available: variant.stock_qty,
+              });
+              syncLog.variants_synced++;
+              await delay(800);
+            }
+          } catch (err: any) {
+            errors.push({ variantId: variant.id, error: err.message });
+          }
+          processed++;
+        }
+        const after = await getInventoryLevels(ids.slice(0, processed), [locationId]);
+        const readback = new Map(after.map((v: any) => [String(v.inventory_item_id), v.available]));
+        const mismatches = rows.slice(0, processed).filter(v => readback.get(itemId(v)) !== v.stock_qty)
+          .map(v => ({ variantId: v.id, expected: v.stock_qty, actual: readback.get(itemId(v)) ?? null }));
+        if (errors.length || mismatches.length) { syncLog.status = 'partial'; syncLog.errors = [...errors, ...mismatches]; }
+        result = { total: count, processed, variantsSynced: syncLog.variants_synced, verified: processed - mismatches.length,
+          nextOffset: offset + processed, hasMore: offset + processed < (count || 0), locationId, errors, mismatches };
       } else if (action === 'sync_inventory') {
         // Sync inventory
         console.log('Starting inventory sync...');
