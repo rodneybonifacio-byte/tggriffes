@@ -212,8 +212,8 @@ serve(async (req) => {
         console.log(`Skipping non-absolute image URL for product ${product.id}: ${product.main_image_url}`);
       }
 
-      // Build variants with size and color options - fixed price R$35,00 (todo o catálogo)
-      const FIXED_PRICE = '35.00';
+      // Build variants with size and color options - fixed Shopify price R$70,00 (site stays R$35)
+      const FIXED_PRICE = '70.00';
       const variants = product.variants || [];
       
       // Check if any variant has a color defined
@@ -1417,6 +1417,35 @@ serve(async (req) => {
             if (Number(v.grams) === grams) continue;
             try {
               await shopifyRequest(`/variants/${v.id}.json`, 'PUT', { variant: { id: v.id, grams, weight: grams / 1000, weight_unit: 'kg' } });
+              updated++; await delay(500);
+            } catch (e: any) { errs.push({ v: v.id, error: e.message }); }
+          }
+          if (cut) break;
+          const link = resp.headers.get('link') || '';
+          const mm = link.match(/<([^>]+)>;\s*rel="next"/);
+          nextUrl = mm ? mm[1] : null;
+        }
+        syncLog.products_synced = updated;
+        result = { updated, checked, nextUrl, done: !nextUrl, errors: errs.slice(0, 20) };
+
+      } else if (action === 'set_all_prices') {
+        syncLog.sync_type = 'set_all_prices';
+        const price = String(body.price || '70.00');
+        const status = body.status || 'active';
+        let nextUrl: string | null = body.nextUrl || `${shopifyApiUrl}/products.json?limit=50&status=${status}&fields=id,variants`;
+        const started = Date.now();
+        let updated = 0; let checked = 0; const errs: any[] = [];
+        while (nextUrl && Date.now() - started < 40000) {
+          const resp = await fetch(nextUrl, { headers: { 'X-Shopify-Access-Token': SHOPIFY_ACCESS_TOKEN!, 'Content-Type': 'application/json' } });
+          if (!resp.ok) { errs.push({ status: resp.status, body: await resp.text() }); break; }
+          const json = await resp.json();
+          let cut = false;
+          for (const pr of json.products || []) for (const v of pr.variants || []) {
+            if (Date.now() - started > 40000) { cut = true; break; }
+            checked++;
+            if (Number(v.price) === Number(price)) continue;
+            try {
+              await shopifyRequest(`/variants/${v.id}.json`, 'PUT', { variant: { id: v.id, price } });
               updated++; await delay(500);
             } catch (e: any) { errs.push({ v: v.id, error: e.message }); }
           }
