@@ -82,7 +82,7 @@ export function CheckoutDrawer({ open, onOpenChange }: CheckoutDrawerProps) {
   
   const storedState = getStoredState();
   
-  const [step, setStep] = useState<'info' | 'shipping' | 'review'>(storedState.step || 'info');
+  const [step, setStep] = useState<'info' | 'shipping' | 'review'>(storedState.step === 'shipping' ? 'info' : (storedState.step || 'info'));
   const [customerName, setCustomerName] = useState(storedState.customerName || '');
   const [customerWhatsapp, setCustomerWhatsapp] = useState(storedState.customerWhatsapp || '');
   const [destCep, setDestCep] = useState(storedState.destCep || '');
@@ -90,7 +90,7 @@ export function CheckoutDrawer({ open, onOpenChange }: CheckoutDrawerProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderComplete, setOrderComplete] = useState(false);
   const [showShippingCalculator, setShowShippingCalculator] = useState(storedState.showShippingCalculator || false);
-  const [skipShipping, setSkipShipping] = useState(storedState.skipShipping || false);
+  const [skipShipping, setSkipShipping] = useState(true);
   const [observations, setObservations] = useState(storedState.observations || '');
   const [cartFingerprintAtShippingCalc, setCartFingerprintAtShippingCalc] = useState<string>(storedState.cartFingerprint || '');
 
@@ -448,7 +448,7 @@ ${pdfUrl}`;
       setStep('info');
       setSelectedShipping(null);
       setShowShippingCalculator(false);
-      setSkipShipping(false);
+      setSkipShipping(true);
       setObservations('');
       setCartFingerprintAtShippingCalc('');
       clearStoredState();
@@ -483,7 +483,7 @@ ${pdfUrl}`;
       setSelectedShipping(null);
       setOrderComplete(false);
       setShowShippingCalculator(false);
-      setSkipShipping(false);
+      setSkipShipping(true);
       setObservations('');
       setCartFingerprintAtShippingCalc('');
       clearStoredState();
@@ -493,16 +493,16 @@ ${pdfUrl}`;
 
   const renderStepIndicator = () => (
     <div className="flex items-center justify-center gap-2 mb-6">
-      {['info', 'shipping', 'review'].map((s, idx) => (
+      {['info', 'review'].map((s, idx) => (
         <div key={s} className="flex items-center">
           <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-medium ${
             step === s ? 'bg-primary text-primary-foreground' : 
-            ['info', 'shipping', 'review'].indexOf(step) > idx ? 'bg-primary/20 text-primary' : 'bg-secondary text-muted-foreground'
+            ['info', 'review'].indexOf(step) > idx ? 'bg-primary/20 text-primary' : 'bg-secondary text-muted-foreground'
           }`}>
             {idx + 1}
           </div>
           {idx < 2 && <div className={`w-8 h-0.5 ${
-            ['info', 'shipping', 'review'].indexOf(step) > idx ? 'bg-primary' : 'bg-secondary'
+            ['info', 'review'].indexOf(step) > idx ? 'bg-primary' : 'bg-secondary'
           }`} />}
         </div>
       ))}
@@ -670,7 +670,7 @@ ${pdfUrl}`;
                     size="sm"
                     className="w-full text-primary border-primary/50 hover:bg-primary/10"
                     onClick={() => {
-                      setSkipShipping(false);
+                      setSkipShipping(true);
                       setShowShippingCalculator(false);
                     }}
                   >
@@ -828,10 +828,10 @@ ${pdfUrl}`;
             <Button 
               className="w-full" 
               size="lg"
-              onClick={() => setStep('shipping')}
+              onClick={() => setStep('review')}
               disabled={!canProceedToShipping}
             >
-              Continuar para Entrega
+              Revisar Pedido
             </Button>
           )}
           
@@ -875,7 +875,7 @@ ${pdfUrl}`;
               <Button 
                 variant="ghost" 
                 className="w-full"
-                onClick={() => setStep('shipping')}
+                onClick={() => setStep('info')}
               >
                 Voltar
               </Button>
