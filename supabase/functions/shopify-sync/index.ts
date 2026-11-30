@@ -1428,6 +1428,21 @@ serve(async (req) => {
         syncLog.products_synced = updated;
         result = { updated, checked, nextUrl, done: !nextUrl, errors: errs.slice(0, 20) };
 
+      } else if (action === 'theme_asset') {
+        // Read/write theme assets (home layout). method: list_themes | get | put
+        syncLog.sync_type = 'theme_asset';
+        const h = { 'X-Shopify-Access-Token': SHOPIFY_ACCESS_TOKEN, 'Content-Type': 'application/json' };
+        const { op, themeId, key, value } = body;
+        let r: Response;
+        if (op === 'list_themes') r = await fetch(`${shopifyApiUrl}/themes.json`, { headers: h });
+        else if (op === 'list') r = await fetch(`${shopifyApiUrl}/themes/${themeId}/assets.json`, { headers: h });
+        else if (op === 'get') r = await fetch(`${shopifyApiUrl}/themes/${themeId}/assets.json?asset[key]=${encodeURIComponent(key)}`, { headers: h });
+        else if (op === 'put') r = await fetch(`${shopifyApiUrl}/themes/${themeId}/assets.json`, { method: 'PUT', headers: h, body: JSON.stringify({ asset: { key, value } }) });
+        else if (op === 'collections') r = await fetch(`${shopifyApiUrl}/custom_collections.json?limit=250&fields=id,handle,title,products_count`, { headers: h });
+        else if (op === 'smart_collections') r = await fetch(`${shopifyApiUrl}/smart_collections.json?limit=250&fields=id,handle,title`, { headers: h });
+        else if (op === 'create_smart_collection') r = await fetch(`${shopifyApiUrl}/smart_collections.json`, { method: 'POST', headers: h, body: JSON.stringify({ smart_collection: body.smart_collection }) });
+        else throw new Error('bad op');
+        result = { status: r.status, data: await r.json().catch(() => null) };
       } else if (action === 'set_all_prices') {
         syncLog.sync_type = 'set_all_prices';
         const price = String(body.price || '70.00');
