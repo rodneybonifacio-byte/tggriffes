@@ -1,6 +1,6 @@
 # Shopify holiday pause
 - [x] Create a premium TG Griffes holiday holding-page preview for desktop and mobile, with no live Shopify changes.
-- [ ] Apply the approved page to Shopify and disable the regular storefront only after explicit user approval.
+- [x] Apply the approved page to Shopify and disable the regular storefront after explicit user approval; verified home, collection and cart on desktop/mobile, with the original layout backed up in the live theme.
 
 # Annual billing
 - [x] Offer annual PIX in the blocking payment dialog at the existing 20% discount.
